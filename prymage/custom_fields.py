@@ -79,7 +79,13 @@ RETIRED_FIELDS = {
 }
 
 
-def _owner_company_field(insert_after: str) -> list[dict]:
+def has_company_field(doctype: str) -> bool:
+	"""Does the doctype already say which company a record belongs to?"""
+	df = frappe.get_meta(doctype).get_field("company")
+	return bool(df and df.fieldtype == "Link" and df.options == "Company")
+
+
+def _owner_company_field(insert_after: str, follows_company: bool = False) -> list[dict]:
 	return [
 		{
 			"fieldname": "custom_prymage_company_section",
@@ -96,6 +102,7 @@ def _owner_company_field(insert_after: str) -> list[dict]:
 			"insert_after": "custom_prymage_company_section",
 			"in_standard_filter": 1,
 			"ignore_user_permissions": 1,
+			"read_only": 1 if follows_company else 0,
 			# Not a blanket `reqd: 1` - blank is the deliberate safe default
 			# (see the description below and permissions.py's own module
 			# docstring): an untagged record is unconditionally shared, which
@@ -141,7 +148,9 @@ def get_custom_fields() -> dict:
 
 	for document_type in get_shareable_doctypes():
 		if document_type:
-			fields[document_type] = _owner_company_field(_first_tab_anchor(document_type))
+			fields[document_type] = _owner_company_field(
+				_first_tab_anchor(document_type), has_company_field(document_type)
+			)
 
 	# ------------------------------------------------------------------
 	# A2 - company access per user. Mirrors the User Permission records on
@@ -193,13 +202,7 @@ def get_custom_fields() -> dict:
 			# An earlier design hid this field unless the checkbox was ticked;
 			# it is meant to always show now.
 			"depends_on": "",
-			"description": (
-				"The amount withholding tax is actually calculated on. With 'Include "
-				"VAT' unticked (the default), VAT is excluded automatically - read "
-				"straight off the net total of whichever invoice/order this payment "
-				"settles, nothing to enter here. Tick 'Include VAT' to use the full "
-				"allocated/unallocated amount instead, VAT included."
-			),
+			"description": "The amount withholding tax is calculated on.",
 		},
 		{
 			"fieldname": "custom_column_break_prymage_wht",
@@ -208,21 +211,25 @@ def get_custom_fields() -> dict:
 		},
 		{
 			"fieldname": "custom_payment_includes_vat",
-			"label": "Include VAT",
+			"label": "Payment Includes VAT",
 			"fieldtype": "Check",
 			"insert_after": "custom_column_break_prymage_wht",
 			"default": "0",
-			# Explicitly cleared, not just omitted: an earlier design scoped this
-			# checkbox to the unallocated leg only via this same depends_on.
-			# create_custom_fields(update=True) only writes keys present in the
-			# dict - a key left out is NOT reset, so an old value lingers in the
-			# database until something overwrites it with an explicit "".
 			"depends_on": "",
 			"description": (
-				"Leave unticked to withhold on the VAT-excluded amount, read "
-				"automatically off the invoice/order this payment settles. Tick "
-				"to withhold on the full amount instead, VAT included."
+				"Tick if the amount includes VAT: VAT is taken out before withholding. "
+				"Leave unticked to withhold on the amount as paid."
 			),
+		},
+		{
+			"fieldname": "custom_wht_vat_rate",
+			"label": "VAT Rate (%)",
+			"fieldtype": "Percent",
+			"insert_after": "custom_payment_includes_vat",
+			"default": "20",
+			"depends_on": "eval:doc.custom_payment_includes_vat",
+			"mandatory_depends_on": "eval:doc.apply_tds && doc.custom_payment_includes_vat",
+			"description": "Used when there is no invoice or order showing the VAT.",
 		},
 	]
 
@@ -235,6 +242,23 @@ def setup_custom_fields():
 	create_custom_fields(get_custom_fields(), ignore_validate=False, update=True)
 	_retire_fields()
 	_reposition_owner_company_fields()
+	_copy_company_to_owner()
+
+
+def _copy_company_to_owner():
+	"""Bring existing records in line where the doctype has its own Company."""
+	for doctype in get_shareable_doctypes():
+		meta = frappe.get_meta(doctype)
+		if meta.issingle or not has_company_field(doctype) or not meta.get_field(OWNER_COMPANY_FIELD):
+			continue
+		table = frappe.qb.DocType(doctype)
+		owner = table[OWNER_COMPANY_FIELD]
+		(
+			frappe.qb.update(table)
+			.set(owner, table.company)
+			.where(table.company != "")
+			.where((owner.isnull()) | (owner != table.company))
+		).run()
 
 
 def _reposition_owner_company_fields():

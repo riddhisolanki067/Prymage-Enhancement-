@@ -6,28 +6,19 @@ amount, not its VAT-inclusive total. A Payment Entry settling that invoice
 already carries the invoice's own VAT breakdown - nothing needs to be typed
 in manually to use it.
 
-One checkbox, **Include VAT**, decides whether VAT is excluded from the
-base. Both states use the same engine - unallocated amount, plus every
-reference's allocated amount, minus whatever a reference that already
-withheld tax on itself (``apply_tds`` ticked there - requirement C line 10,
-which needs no code, ERPNext gets it right by itself) contributes, so the
-same transaction is never withheld twice - the only difference is whether
-each allocated amount is scaled down to its VAT-excluded share first:
+One checkbox, **Payment Includes VAT**, decides whether VAT is taken out of
+the base. Amounts are the unallocated amount plus every reference's allocated
+amount, skipping a reference that already withheld on itself (``apply_tds``
+ticked there), so nothing is withheld twice.
 
-* **Unticked (default)** - VAT is excluded. For any amount allocated
-  against an Invoice or Order, the VAT-excluded base is read straight from
-  that document's own ``net_total`` / ``grand_total`` ratio - no manual
-  rate, it comes from the real document, prorated for a partial allocation.
-* **Ticked** - VAT is included: the base is the allocated/unallocated
-  amount as posted, unscaled.
+* **Unticked (default)** - the base is the amount as paid.
+* **Ticked** - the amount includes VAT, so VAT is reversed out first. A
+  referenced invoice or order that carries its own tax gives the exact net
+  share. Where there is no such breakdown (advance, opening balance, journal
+  entry) the **VAT Rate** on the payment is used: base = amount / (1 + rate).
 
-Deliberately does not fall back to stock ERPNext's own
-``PaymentTaxWithholding._update_taxable_amounts`` for the ticked case: that
-method only ever counts the unallocated amount plus anything allocated
-against a Sales/Purchase *Order* - an amount allocated against an *Invoice*
-is silently worth zero to it. A payment settling an invoice with the
-checkbox ticked would withhold nothing at all, which is not what "Include
-VAT" is supposed to mean.
+Stock ``PaymentTaxWithholding._update_taxable_amounts`` is not called: it
+counts an amount allocated against an Invoice as zero.
 """
 
 import frappe
@@ -39,36 +30,28 @@ from erpnext.accounts.doctype.tax_withholding_entry.tax_withholding_entry import
 
 
 class PrymagePaymentTaxWithholding(PaymentTaxWithholding):
-	"""Same engine for both checkbox states; only whether VAT is scaled out
-	of each reference's allocated amount differs. Does not call
-	``super()._update_taxable_amounts()`` at all - see the module docstring
-	for why the stock method is unusable here even for "Include VAT" ticked.
-	"""
-
 	def _update_taxable_amounts(self):
 		category = next(iter(self.category_details.values()), None)
 		if not category:
 			return
 
 		include_vat = bool(self.doc.get("custom_payment_includes_vat"))
+		by_rate = 1 / (1 + flt(self.doc.get("custom_wht_vat_rate")) / 100) if include_vat else 1.0
 
-		base = flt(self.doc.unallocated_amount)
+		base = flt(self.doc.unallocated_amount) * by_rate
 		for row in self.doc.references:
 			if _reference_already_withheld(row.reference_doctype, row.reference_name):
 				continue
-			fraction = (
-				1.0
-				if include_vat
-				else _net_of_tax_fraction(row.reference_doctype, row.reference_name)
-			)
+			fraction = 1.0
+			if include_vat:
+				fraction = _net_of_tax_fraction(row.reference_doctype, row.reference_name) or by_rate
 			base += flt(row.allocated_amount) * fraction
 
 		base = flt(base, self.precision)
 		exchange_rate = self.get_conversion_rate() or 1
 
 		category["taxable_amount"] = flt(base * exchange_rate, self.precision)
-		# Shown read-only on the form so the figure can be checked without
-		# reverse-engineering it from the tax row.
+		# Shown read-only on the form so the figure can be checked.
 		self.doc.custom_wht_base_amount = flt(base, self.doc.precision("paid_amount"))
 
 
@@ -84,29 +67,19 @@ def _reference_already_withheld(reference_doctype: str, reference_name: str) -> 
 	return bool(frappe.db.get_value(reference_doctype, reference_name, "apply_tds"))
 
 
-def _net_of_tax_fraction(reference_doctype: str, reference_name: str) -> float:
-	"""What fraction of this document's grand total is actually net of tax?
-
-	Reads the real ``net_total`` / ``grand_total`` off the document being
-	settled - the same two figures ERPNext's own invoice-level withholding
-	reads from, just expressed as a ratio so it can be applied to however much
-	of it *this* payment allocates. Falls back to 1.0 (no adjustment) for a
-	reference type that does not carry these fields, rather than guessing.
-	"""
+def _net_of_tax_fraction(reference_doctype: str, reference_name: str) -> float | None:
+	"""Net share of the document's grand total, or None if it shows no tax."""
 	meta = frappe.get_meta(reference_doctype)
 	if not (meta.has_field("net_total") and meta.has_field("grand_total")):
-		return 1.0
+		return None
 
 	net_total, grand_total = frappe.db.get_value(
 		reference_doctype, reference_name, ["net_total", "grand_total"]
 	)
-	if not grand_total:
-		return 1.0
+	if flt(net_total) <= 0 or flt(grand_total) <= flt(net_total):
+		return None
 
-	# Clamped: a discount or deduction-type tax row could in principle push
-	# grand_total below net_total, which would otherwise read as "more than
-	# 100% is tax" - nonsensical as an exclusion fraction.
-	return min(max(flt(net_total) / flt(grand_total), 0.0), 1.0)
+	return flt(net_total) / flt(grand_total)
 
 
 class PrymagePaymentEntryExtension:

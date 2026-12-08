@@ -23,6 +23,8 @@ prymage.run_safely = function (label, fn) {
 
 $(document).on("app_ready", function () {
 	prymage.run_safely("subscription notice", prymage.show_subscription_notice);
+	prymage.run_safely("company field filter", prymage.limit_company_ownership);
+	prymage.run_safely("statement letterhead", prymage.use_company_letterhead);
 
 	// The current route is NOT known yet at app_ready. desk.js calls the async
 	// set_route() and fires app_ready on the very next line, so
@@ -44,11 +46,12 @@ prymage.show_subscription_notice = function () {
 	const info = frappe.boot && frappe.boot.prymage_subscription;
 	if (!info || !info.message) return;
 
-	// "once after every successful login": sessionStorage is per browser tab
-	// session, which is the closest thing the desk has to "this login".
-	const key = "prymage_subscription_notice:" + (info.expiry_date || "") + ":" + frappe.session.user;
-	if (sessionStorage.getItem(key)) return;
-	sessionStorage.setItem(key, "1");
+	// Once after every successful login: the key carries an id of this login, so
+	// logging out and in again shows it again, a page refresh does not.
+	const key = "prymage_subscription_notice:" + frappe.session.user;
+	const stamp = info.login_id + ":" + (info.expiry_date || "");
+	if (localStorage.getItem(key) === stamp) return;
+	localStorage.setItem(key, stamp);
 
 	const titles = {
 		expired: __("Subscription Expired"),
@@ -158,4 +161,46 @@ prymage.show_active_company = function () {
 			return;
 		}
 	}
+};
+
+// "Owned by Company" lists only the companies this user has access to. Patched on
+// the Link control so forms, quick entry and list filters are all covered.
+prymage.limit_company_ownership = function () {
+	const control = frappe.ui.form.ControlLink;
+	const original = control.prototype.set_custom_query;
+	control.prototype.set_custom_query = function (args) {
+		original.call(this, args);
+		const info = frappe.boot.prymage_multi_company;
+		if (this.df.fieldname === "custom_owner_company" && info && info.allowed_companies) {
+			args.filters = { name: ["in", info.allowed_companies] };
+		}
+	};
+};
+
+// The three ledger statements print with the letterhead of the company the
+// report is filtered on, whatever is picked in the print dialog.
+prymage.use_company_letterhead = function () {
+	const report = frappe.views.QueryReport;
+	if (!report) return;
+
+	const get_format = report.prototype.get_custom_format;
+	report.prototype.get_custom_format = function (print_settings) {
+		// Read now: the dialog clears print_format right after calling us.
+		this.prymage_format = print_settings.print_format || "";
+		return get_format.call(this, print_settings);
+	};
+
+	const render = report.prototype.render_report_letterhead;
+	report.prototype.render_report_letterhead = function (print_settings) {
+		if ((this.prymage_format || "").startsWith("Prymage ")) {
+			const company = this.get_filter_values().company;
+			const name = (frappe.boot.prymage_letter_heads || {})[company];
+			if (name && frappe.boot.letter_heads[name]) {
+				print_settings.with_letter_head = 1;
+				print_settings.letter_head_name = name;
+				print_settings.letter_head = frappe.boot.letter_heads[name];
+			}
+		}
+		return render.call(this, print_settings);
+	};
 };

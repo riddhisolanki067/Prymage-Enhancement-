@@ -6,6 +6,7 @@ served from the Redis cache.
 
 import frappe
 
+from prymage.multi_company.letter_head import get_company_letter_head
 from prymage.multi_company.session import (
 	get_allowed_companies,
 	get_selected_companies,
@@ -22,6 +23,15 @@ def extend_bootinfo(bootinfo):
 	except Exception:
 		bootinfo.prymage_subscription = None
 		frappe.log_error(title="Prymage: subscription boot failed")
+
+	try:
+		bootinfo.prymage_letter_heads = {
+			company: get_company_letter_head(company)
+			for company in frappe.get_all("Company", pluck="name")
+		}
+	except Exception:
+		bootinfo.prymage_letter_heads = {}
+		frappe.log_error(title="Prymage: letterhead boot failed")
 
 	try:
 		settings = get_multi_company_settings()

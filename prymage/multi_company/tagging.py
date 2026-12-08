@@ -12,7 +12,8 @@ from prymage.prymage.doctype.prymage_multi_company_settings.prymage_multi_compan
 	get_settings,
 	is_shareable,
 )
-from prymage.multi_company.session import get_primary_company
+from prymage.custom_fields import has_company_field
+from prymage.multi_company.session import get_allowed_companies, get_primary_company
 
 OWNER_FIELD = "custom_owner_company"
 
@@ -44,6 +45,26 @@ def set_owner_company(doc, method=None):
 		return
 
 	doc.set(OWNER_FIELD, company)
+
+
+def sync_owner_company(doc, method=None):
+	"""On "*" validate. A doctype with its own Company field (Warehouse, ...)
+	takes its ownership from it; otherwise the user may only choose a company
+	they have access to.
+	"""
+	if not is_shareable(doc.doctype) or not doc.meta.get_field(OWNER_FIELD):
+		return
+
+	if has_company_field(doc.doctype):
+		doc.set(OWNER_FIELD, doc.company)
+		return
+
+	owner = doc.get(OWNER_FIELD)
+	if owner and doc.has_value_changed(OWNER_FIELD) and owner not in get_allowed_companies():
+		frappe.throw(
+			frappe._("You do not have access to company {0}.").format(frappe.bold(owner)),
+			frappe.PermissionError,
+		)
 
 
 @frappe.whitelist()

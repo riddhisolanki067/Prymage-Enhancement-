@@ -87,7 +87,13 @@ has_permission = {
 # does - cheap enough to be the same "no code change needed" story as above.
 # ---------------------------------------------------------------------------
 doc_events = {
-	"*": {"before_insert": "prymage.multi_company.tagging.set_owner_company"},
+	"*": {
+		"before_insert": "prymage.multi_company.tagging.set_owner_company",
+		"validate": [
+			"prymage.multi_company.tagging.sync_owner_company",
+			"prymage.multi_company.letter_head.set_letter_head",
+		],
+	},
 	"Company": {
 		"on_trash": (
 			"prymage.prymage.doctype.prymage_multi_company_settings."

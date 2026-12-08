@@ -68,6 +68,7 @@ def patch_general_ledger_report():
 		# real voucher they came from, which is correct either way.
 		try:
 			res = _enrich_for_print(res)
+			_add_statement_header(res, filters)
 		except Exception:
 			frappe.log_error(title="Prymage: General Ledger print enrichment failed")
 
@@ -83,6 +84,46 @@ def patch_general_ledger_report():
 
 	setattr(patched_execute, _PATCHED_FLAG, True)
 	gl_report.execute = patched_execute
+
+
+def _add_statement_header(entries: list, filters):
+	"""ID / Name / Address for the statement header, carried on the first row
+	because a report print format only receives filters and rows.
+	"""
+	if not entries or not filters:
+		return
+
+	def first(value):
+		if isinstance(value, str) and value.startswith("["):
+			value = frappe.parse_json(value)
+		return value[0] if isinstance(value, list | tuple) and value else value or ""
+
+	party_type, party = filters.get("party_type"), first(filters.get("party"))
+	header = {"id": "", "name": "", "address": ""}
+	if party_type and party:
+		name_field = frappe.get_meta(party_type).get_title_field()
+		header["id"] = party
+		header["name"] = frappe.db.get_value(party_type, party, name_field) or party
+		header["address"] = _address_line(party_type, party)
+	else:
+		account = first(filters.get("account"))
+		if account:
+			header["id"] = frappe.db.get_value("Account", account, "account_number") or ""
+			header["name"] = account
+
+	entries[0]["statement_header"] = header
+
+
+def _address_line(party_type: str, party: str) -> str:
+	from frappe.contacts.doctype.address.address import get_default_address
+
+	name = get_default_address(party_type, party)
+	if not name:
+		return ""
+	address = frappe.db.get_value(
+		"Address", name, ["address_line1", "address_line2", "city", "country"]
+	)
+	return ", ".join(part for part in address if part)
 
 
 def split_withholding_lines(entries: list, precision: int) -> list:
@@ -183,6 +224,9 @@ def split_withholding_lines(entries: list, precision: int) -> list:
 #: doctype meta at run time, so a field that does not exist on a given
 #: ERPNext version degrades to blank instead of raising.
 VOUCHER_FIELD_MAP = {
+	# The reference statement identifies a purchase by the supplier's own
+	# invoice number ("951"), not by ERPNext's document name.
+	"Purchase Invoice": {"doc_number": "bill_no"},
 	"Payment Entry": {
 		"cheque_no": "reference_no",
 		"mode_of_payment": "mode_of_payment",
@@ -251,6 +295,7 @@ def _enrich_for_print(entries: list) -> list:
 		e["cheque_no"] = detail.get("cheque_no") or ""
 		e["mode_of_payment"] = detail.get("mode_of_payment") or ""
 		e["narration"] = detail.get("payment_type") or e.get("voucher_type") or ""
+		e["doc_number"] = detail.get("doc_number") or e.get("voucher_no") or ""
 		e["remarks"] = remarks_by_gl_entry.get(e.get("gl_entry")) or ""
 
 	return entries

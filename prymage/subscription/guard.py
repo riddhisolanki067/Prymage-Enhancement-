@@ -22,6 +22,8 @@ able to lock a client out permanently:
 session, so site administration always stays reachable.
 """
 
+import hashlib
+
 import frappe
 from frappe import _
 
@@ -117,6 +119,8 @@ def get_boot_payload() -> dict | None:
 		"restricted": bool(status.restrict),
 		"bypassed": bool(status.bypassed),
 		"is_admin": is_exempt_user(),
+		# Changes on every login, so the desk can show the notice once per login.
+		"login_id": hashlib.sha256((frappe.session.sid or "").encode()).hexdigest()[:16],
 	}
 
 
